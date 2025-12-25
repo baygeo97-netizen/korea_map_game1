@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>한국지리 마스터 (최종완성)</title>
+    <link href="https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
+    
+    <!-- 오프라인/온라인 자동 대응 라이브러리 -->
+    <script src="d3.v7.min.js"></script>
+    <script src="topojson-client.min.js"></script>
+    <script src="map_data.js"></script>
+    
+    <script>
+        if (typeof d3 === 'undefined') document.write('<script src="https://d3js.org/d3.v7.min.js"><\/script>');
+        if (typeof topojson === 'undefined') document.write('<script src="https://unpkg.com/topojson-client@3"><\/script>');
+    </script>
+    
+    <style>
+        :root {
+            --bg-color: #f0f4f8;
+            --primary: #2c3e50;
+            --accent: #f1c40f;
+            --text-main: #2c3e50;
+            --map-sea: #e1f5fe;
+            --map-fill: #90a4ae;
+            --map-stroke: #ffffff;
+            --map-hover: #00bcd4;
+            --correct: #4caf50;
+            --wrong: #f44336;
+            --boundary-color: #263238;
+            --header-height: 50px;
+            --question-height: 70px;
+        }
+
+        body {
+            font-family: 'Jua', 'Noto Sans KR', sans-serif;
+            background-color: var(--bg-color);
+            margin: 0; height: 100vh; width: 100vw;
+            display: flex; flex-direction: column; overflow: hidden;
+            user-select: none; touch-action: none;
+        }
+
+        #loading-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95);
+            display: flex; flex-direction: column;
+            justify-content: center; align-items: center;
+            z-index: 999; color: white; text-align: center;
+        }
+        .loader {
+            border: 4px solid #f3f3f3; border-top: 4px solid var(--accent);
+            border-radius: 50%; width: 40px; height: 40px;
+            animation: spin 1s linear infinite; margin-bottom: 20px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        header {
+            height: var(--header-height); background: white; padding: 0 15px;
+            box-shadow: 0 1px 5px rgba(0,0,0,0.1);
+            display: flex; justify-content: space-between; align-items: center; 
+            z-index: 20; flex-shrink: 0;
+        }
+        h1 { font-family: 'Jua', sans-serif; margin: 0; color: var(--text-main); font-size: 1.1rem; }
+        
+        .status-bar {
+            display: flex; gap: 10px; align-items: center; font-size: 0.9rem; font-weight: bold; color: var(--text-main);
+        }
+        .timer-box {
+            background: var(--text-main); color: #fff; padding: 3px 10px; border-radius: 15px; font-family: 'Jua', sans-serif;
+        }
+
+        #question-container {
+            height: var(--question-height); background: var(--text-main); color: white;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 15; flex-shrink: 0; box-shadow: 0 2px 5px rgba(0,0,0,0.2); position: relative;
+        }
+        #target-name { font-size: 1.6rem; font-family: 'Jua', sans-serif; line-height: 1.2; }
+        #hint-text {
+            color: var(--accent); font-size: 0.85rem; font-weight: bold; margin-top: 2px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 95%;
+        }
+
+        #map-wrapper {
+            flex-grow: 1; width: 100%;
+            background: var(--map-sea);
+            position: relative; overflow: hidden; cursor: grab;
+        }
+        #map-wrapper:active { cursor: grabbing; }
+
+        .zoom-controls {
+            position: absolute; bottom: 20px; right: 20px;
+            display: flex; flex-direction: column; gap: 10px; z-index: 50;
+        }
+        .zoom-btn {
+            background: white; border: 1px solid #ccc; width: 40px; height: 40px;
+            border-radius: 50%; font-size: 1.5rem; cursor: pointer;
+            display: flex; justify-content: center; align-items: center;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2); opacity: 0.9;
+        }
+
+        path.region { 
+            fill: var(--map-fill); 
+            stroke: var(--map-stroke); 
+            stroke-width: 0.5px; 
+            vector-effect: non-scaling-stroke; 
+            transition: fill 0.1s; 
+        }
+        path.region:hover { fill: var(--map-hover); }
+        path.region.correct { fill: var(--correct) !important; stroke: #fff; opacity: 1; }
+        path.region.wrong { fill: var(--wrong) !important; transition: fill 0.1s; }
+
+        path.province-boundary {
+            fill: none; 
+            stroke: var(--boundary-color); 
+            stroke-width: 2.5px; 
+            stroke-linecap: round; 
+            stroke-linejoin: round; 
+            pointer-events: none;
+            opacity: 0.9; 
+            vector-effect: non-scaling-stroke;
+        }
+
+        rect.inset-box {
+            fill: rgba(255, 255, 255, 0.2);
+            stroke: #455a64; 
+            stroke-width: 1.5px; 
+            stroke-dasharray: 4 2;
+            opacity: 0.8; 
+            vector-effect: non-scaling-stroke;
+            pointer-events: none;
+        }
+
+        text.region-label {
+            font-family: 'Noto Sans KR', sans-serif; fill: white;
+            text-anchor: middle; dominant-baseline: central;
+            pointer-events: none; 
+            text-shadow: 0px 0px 3px rgba(0,0,0,0.8); 
+            opacity: 0; animation: popIn 0.4s forwards;
+            font-weight: 800;
+        }
+        @keyframes popIn { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+        .modal {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8); z-index: 1000;
+            justify-content: center; align-items: center;
+        }
+        .modal-content { background: white; padding: 30px; border-radius: 20px; text-align: center; width: 80%; max-width: 350px; }
+        .btn {
+            background: var(--primary); color: white; border: none; padding: 12px 30px;
+            border-radius: 10px; font-size: 1.1rem; cursor: pointer; margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading-screen">
+    <div class="loader"></div>
+    <h3>지도를 불러오는 중...</h3>
+    <p style="font-size:0.9rem; color:#ccc;">Netlify/오프라인 환경 지원</p>
+</div>
+
+<header>
+    <h1>🇰🇷 한국지리 마스터</h1>
+    <div class="status-bar">
+        <div class="timer-box">⏱️ <span id="timer">00:00</span></div>
+        <div>남은 지역: <span id="remain-count">-</span></div>
+    </div>
+</header>
+
+<div id="question-container">
+    <span id="target-name">로딩중...</span>
+    <span id="hint-text"></span>
+</div>
+
+<main id="map-wrapper">
+    <div class="zoom-controls">
+        <button class="zoom-btn" onclick="resetZoom()" title="화면 초기화">↺</button>
+    </div>
+</main>
+
+<div id="end-modal" class="modal">
+    <div class="modal-content">
+        <h2>🎉 정복 완료!</h2>
+        <p>수고하셨습니다!<br>대한민국 지리 마스터 등극! 👑</p>
+        <p style="font-size: 1.2rem; margin: 20px 0;">기록: <strong id="final-time" style="color:#2c3e50;">00:00</strong></p>
+        <button class="btn" onclick="location.reload()">다시 하기</button>
+    </div>
+</div>
+
+<script>
+    // ★★★ 지역별 학습 정보 DB (162개) ★★★
+    const REGION_INFO = {
+        "서울특별시": ["대한민국의 수도", "인구 약 940만 명", "경복궁·북한산(화강암)"],
+        "부산광역시": ["제1의 항구 도시", "국제영화제(BIFF)", "기장군 고리원전"],
+        "대구광역시": ["분지 지형", "로봇·물산업", "군위군 편입"],
+        "인천광역시": ["국제공항", "2기(검단)/3기(계양)", "경제자유구역"],
+        "광주광역시": ["자동차 산업", "5.18 민주화 운동", "비엔날레"],
+        "대전광역시": ["대덕연구단지", "철도 교통 중심", "카이스트"],
+        "울산광역시": ["울주군 새울 원전", "반구대 암각화", "공업 도시"],
+        "세종특별자치시": ["행정중심복합도시", "높은 유소년 비율", "젊은 도시"],
+        "수원시": ["경기도청", "수원 화성", "삼성전자"],
+        "용인시": ["반도체 클러스터", "에버랜드", "도농복합"],
+        "고양시": ["1기(일산)/3기(창릉)", "KINTEX", "꽃 박람회"],
+        "성남시": ["1기(분당)/2기(판교)", "테크노밸리", "IT 기업"],
+        "부천시": ["1기(중동)/3기(대장)", "국제판타스틱영화제", "만화축제"],
+        "안양시": ["1기 신도시 평촌", "안양 예술공원", "안양 유원지"],
+        "군포시": ["1기 신도시 산본", "철쭉 축제", "수리산"],
+        "광명시": ["3기 신도시", "KTX 광명역", "광명동굴"],
+        "과천시": ["3기 신도시", "서울대공원", "정부과천청사"],
+        "하남시": ["3기 신도시(교산)", "스타필드", "남한산성(일부)"],
+        "남양주시": ["다산/별내/3기(왕숙)", "광릉 숲", "정약용 문화제"],
+        "파주시": ["2기 신도시(운정)", "헤이리 마을", "출판단지"],
+        "김포시": ["2기 신도시(한강)", "김포국제공항 인근", "평화누리길"],
+        "화성시": ["2기 신도시(동탄)", "삼성/현대차", "융건릉"],
+        "평택시": ["2기 신도시(고덕)", "평택항", "삼성 반도체"],
+        "양주시": ["2기 신도시(옥정/회천)", "별산대 놀이", "나리공원"],
+        "안산시": ["3기 신도시", "반월·시화 공단", "다문화거리"],
+        "시흥시": ["3기 신도시", "오이도", "시화호 조력발전"],
+        "전주시": ["한옥마을", "농업 생명 혁신도시", "소리 축제"],
+        "청주시": ["충북도청", "직지심체요절", "오송 생명과학"],
+        "천안시": ["교통 요지", "호두과자", "대학 밀집"],
+        "포항시": ["제철 공업", "호미곶", "과메기"],
+        "창원시": ["기계 공업", "계획 도시", "3개시 통합"],
+        "구미시": ["전자 공업", "낙동강", "금오산"],
+        "거제시": ["조선 산업", "포로수용소", "해금강"],
+        "제주시": ["국제공항", "한라산", "4.3평화공원"],
+        "서귀포시": ["국제교류 혁신도시", "감귤", "성산일출봉"],
+        "강릉시": ["해안단구", "경포대", "오죽헌"],
+        "평창군": ["고위평탄면", "동계올림픽", "양떼목장"],
+        "춘천시": ["강원도청", "소양강댐", "닭갈비"],
+        "원주시": ["의료 클러스터", "강원 최대 인구", "치악산"],
+        "속초시": ["설악산", "아바이마을", "외설악", "수산업"],
+        "당진시": ["제철 산업", "화력 발전", "간척지"],
+        "보령시": ["머드 축제", "대천 해수욕장", "석탄 박물관"],
+        "서산시": ["석유 화학", "간월도", "마애삼존불"],
+        "군산시": ["금강 하구둑", "근대 문화 거리", "새만금"],
+        "김제시": ["지평선 축제", "벽골제", "평야"],
+        "순천시": ["국가정원", "순천만 습지", "낙안읍성"],
+        "여수시": ["석유 화학", "오동도 동백숲", "밤바다", "향일암"],
+        "광양시": ["제철소", "매화 축제", "컨테이너 항만"],
+        "목포시": ["호남선 종착", "유달산", "근대 문화 거리"],
+        "해남군": ["땅끝마을", "간척지", "배추"],
+        "보성군": ["녹차밭", "벌교 꼬막", "서편제 소리 축제"],
+        "안동시": ["경북도청", "하회마을", "유교 문화"],
+        "경주시": ["불국사·석굴암", "천년 고도", "월성 원자력발전소"],
+        "김해시": ["국제공항 인근", "수로왕릉", "화훼 농업"],
+        "진주시": ["혁신도시", "남강 유등축제", "진주성"],
+        "통영시": ["한려해상국립공원", "굴 양식", "동피랑"],
+        "울릉군": ["화산섬", "독도 관할", "오징어"],
+        "독도": ["천연기념물", "최동단", "메탄하이드레이트"],
+        "철원군": ["용암대지", "한탕강 협곡", "오대쌀"],
+        "인제군": ["산간 지역", "빙어 축제", "자작나무 숲", "내설악"],
+        "양구군": ["국토 정중앙", "펀치볼", "DMZ"],
+        "신안군": ["1004섬", "천일염", "퍼플섬"],
+        "완도군": ["전복 양식", "청산도", "해조류"],
+        "연천군": ["전곡리 구석기 유적", "용암대지"],
+        "포천시": ["용암대지", "이동면 막걸리, 갈비"],
+        "의정부시": ["군부대-부대찌개", "도봉산, 수락산"],
+        "가평군": ["잣", "청평호"],
+        "양평군": ["팔당호", "황순원 문학촌 소나기 마을"],
+        "여주시": ["쌀", "도자기", "세종대왕릉(영릉)"],
+        "이천시": ["쌀", "도자기", "반도체공장"],
+        "안성시": ["남사당패", "방짜유기", "안성 팜랜드"],
+        "광주시": ["남한산성(세계유산)", "왕실 도자기", "팔당호"],
+        "구리시": ["동구릉 (조선 왕릉)", "한강 유채꽃 축제", "아차산"],
+        "오산시": ["독산성", "물향기 수목원", "오산천"],
+        "의왕시": ["백운호수", "철도박물관", "왕송호수 레일바이크"],
+        "동두천시": ["미군 기지(캠프 케이시)", "소요산", "평화박물관"],
+        "화천군": ["산천어 축제", "화천 토마토 축제"],
+        "양양군": ["해양레저(서핑)", "국제공항"],
+        "횡성군": ["한우", "영동고속도로"],
+        "정선군": ["아리랑", "폐광", "강원랜드"],
+        "삼척시": ["석회동굴(환선굴)", "해양 레일바이크", "석탄, 석회암"],
+        "태백시": ["눈 축제", "석탄", "낙동강/한강 발원지"],
+        "영월군": ["카르스트 지형", "동강 래프팅", "단종 유배지"],
+        "동해시": ["묵호항", "추암 촛대바위", "무릉계곡"],
+        "아산시": ["온양온천", "현충사", "삼성 디스플레이, 현대 차"],
+        "예산군": ["수덕사", "예당호", "윤봉길"],
+        "홍성군": ["한용운", "김좌진", "남당항(새우, 새조개)"],
+        "청양군": ["충남 알프스", "구기자"],
+        "공주시": ["백제수도 웅진", "공산성", "밤"],
+        "부여군": ["백제수도 사비", "낙화암", "신동엽 문학관"],
+        "서천군": ["한산 모시", "국립생태원", "금강하구둑 철새도래지"],
+        "논산시": ["딸기축제", "육군훈련소(연무대)", "관촉사 은진미륵"],
+        "금산군": ["인삼시장", "임진왜란 칠백의총"],
+        "계룡시": ["계룡대(3군 본부)", "계룡산", "군 문화 축제"],
+        "태안군": ["안면도", "태안해안국립공원", "신두리 해안사구"],
+        "익산시": ["미륵사지", "보석, 귀금속", "철도교통 요지"],
+        "완주군": ["위봉산성", "삼례 문화 예술촌"],
+        "무주군": ["덕유산 스키장", "반딧불이", "머루 와인"],
+        "진안군": ["마이산 탑사", "진안공원", "섬진강 발원지"],
+        "장수군": ["금강 발원지(뜬봉샘)", "장수 한우"],
+        "임실군": ["치즈", "오수의 개 설화"],
+        "남원시": ["춘향전, 광한루", "동편제 판소리", "목기"],
+        "부안군": ["변산반도", "곰소만 갯벌", " 격포 채석강"],
+        "정읍시": ["동학농민운동 발상지", "내장산 국립공원"],
+        "고창군": ["고창갯벌과 운곡습지(람사르)", "고인돌", "복분자"],
+        "순창군": ["고추장", "옹기, 발효산업"],
+        "영광군": ["한빛 원자력 발전소", "굴비", "백제 불교 전래지"],
+        "장성군": ["옐로우 시티", "단감", "내장산 국립공원 백양사"],
+        "담양군": ["죽녹원", "소쇄원", "떡갈비"],
+        "곡성군": ["섬진강 기차마을", "멜론"],
+        "구례군": ["산수유 마을", "지리산 화엄사"],
+        "함평군": ["나비 축제 "],
+        "무안군": ["양파", "낙지", "무안국제공항"],
+        "나주시": ["나주 배", "빛가람 혁신도시", " 영산강 황포돛배"],
+        "화순군": ["석탄 폐광(23년)", "화순 적벽", "운주사 천불천탑"],
+        "영암군": ["월출산 국립공원", "F1 경주장"],
+        "진도군": ["아리랑", "신비의 바닷길 축제", "진돗개"],
+        "강진군": ["고려청자 도요지", "다산초당"],
+        "장흥군": ["장흥삼합", "정남진 편백숲"],
+        "고흥군": ["나로우주센터", "유자, 석류"],
+        "울진군": ["한울 원자력 발전소", "금강소나무숲", "성류굴"],
+        "봉화군": ["봉화 송이", "은어축제"],
+        "영주시": ["소수서원", "부석사 무량수전", "영주 사과"],
+        "문경시": ["문경새재(조령)", "석탄 폐광"],
+        "예천군": ["내성천 회룡포", "진호국제양궁장"],
+        "상주시": ["조선 삼백의 고장", "경천대"],
+        "의성군": ["의성 마늘 ", "금성산 고분군"],
+        "영양군": ["영양 고추", "반딧불이 특구", "음식디미방"],
+        "청송군": ["주왕산", "청송 유네스코 세계지질공원", "청송 사과"],
+        "영덕군": ["영덕 대게", "해안 둘레길(블루로드)", "풍력발전단지"],
+        "영천시": ["영천 포도", "보현산 천문대"],
+        "경산시": ["대구의 위성도시", "경산 대추", "묘목 특구"],
+        "청도군": ["소싸움 축제 ", "청도 반시"],
+        "김천시": ["도로교통 농업기술 혁신도시", "김밥축제", "직지사"],
+        "성주군": ["성주 참외", "한개마을 사림문화"],
+        "고령군": ["가야금 발상지", "대가야 도읍지"],
+        "거창군": ["거창 사과", "가조분지(침식분지)"],
+        "함양군": ["상림공원", "덕유산과 지리산"],
+        "산청군": ["지리산 한방 약초", "경호강 래프팅"],
+        "합천군": ["해안사 팔만대장경", "황매산 철죽", "초계분지"],
+        "창녕군": ["우포늪(람사르)", "화왕산 억새", "교동 고분군"],
+        "의령군": ["곽재우 의병활동", "의령 망개떡"],
+        "밀양시": ["밀양 얼음골 사과", "밀양양수발전소", "표충사"],
+        "양산시": ["부산 위성도시", "통도사", "영남 알프스"],
+        "함안군": ["아라가야 말이산 고분군", "함안 수박"],
+        "사천시": ["삼천포", "사천성 왜성", "한국항공우주산업"],
+        "하동군": ["하동 녹차", "토지 평사리 최참판댁"],
+        "남해군": ["독일마을", "다랭이 마을", "남해 보리암"],
+        "진천군": ["정보통신 혁신도시", "생거진천", "농다리"],
+        "음성군": ["충북 혁신도시", "음성 꽃동네"],
+        "충주시": ["중원 고구려비", "탄금대", "충주 사과"],
+        "제천시": ["제천 의림지", "청풍호", "한방 바이오"],
+        "단양군": ["카르스트지형", "도담삼봉", "단양 마늘"],
+        "괴산군": ["괴산 고추 ", "화양구곡", "벽초 홍명희 생가"],
+        "보은군": ["속리산 법주사", "보은 대추"], 
+        "옥천군": ["대청호 부소담악", "정지용 문학관"],
+        "영동군": ["충청/전라/경상 접경", "영동 포도", "월류봉"],
+        "증평군": ["인삼", "좌구산 휴양림", "보강천"],
+        
+        "홍천군": ["홍천강 꽁꽁 축제", "수타사 월인석보", "찰옥수수"],
+        "칠곡군": ["대구 생활권", "칠곡 왜관성당", "호국평화기념관"],
+        
+        "강원동 고성군": ["석호(송지호, 화진포)", "왕곡마을", "최북단"],
+        "경남 고성군": ["상족암 공룡발자국", "당항포 해전", "공룡 엑스포"]
+    };
+
+    let svg, g, width, height, zoom;
+    let regions = [];
+    let currentTarget = null;
+    let timerInterval, secondsElapsed = 0, isGameRunning = false;
+
+    window.onload = function() {
+        if (typeof KOREA_MAP_DATA !== 'undefined') {
+            processMapData(KOREA_MAP_DATA);
+            document.getElementById('loading-screen').style.display = 'none';
+        } else {
+            d3.json('korea_map.json').then(function(topology) {
+                processMapData(topology);
+                document.getElementById('loading-screen').style.display = 'none';
+            }).catch(function(err) {
+                alert("지도 데이터를 불러올 수 없습니다.\n'map_data.js' 또는 'korea_map.json' 파일을 확인해주세요.");
+            });
+        }
+    };
+
+    function processMapData(topology) {
+        const wrapper = document.getElementById('map-wrapper');
+        width = wrapper.clientWidth;
+        height = wrapper.clientHeight;
+
+        svg = d3.select("#map-wrapper").append("svg")
+                .attr("width", "100%").attr("height", "100%");
+        
+        g = svg.append("g");
+
+        // 줌 설정
+        zoom = d3.zoom()
+            .scaleExtent([1, 8])
+            .translateExtent([[0, 0], [width, height]])
+            .on('zoom', (event) => {
+                g.attr('transform', event.transform);
+                // vector-effect 사용으로 stroke-width 조절 불필요
+            });
+
+        svg.call(zoom).on("dblclick.zoom", null);
+
+        const objectName = Object.keys(topology.objects)[0];
+        const rawObjects = topology.objects[objectName];
+        
+        // --- 병합 로직 ---
+        const mergeGroups = [
+            { name: '서울특별시', check: (c, n) => c.startsWith('11') },
+            { name: '부산광역시', check: (c, n) => c.startsWith('21') },
+            { name: '인천광역시', check: (c, n) => c.startsWith('23') },
+            { name: '광주광역시', check: (c, n) => c.startsWith('24') },
+            { name: '대전광역시', check: (c, n) => c.startsWith('25') },
+            { name: '울산광역시', check: (c, n) => c.startsWith('26') },
+            { name: '대구광역시', check: (c, n) => c.startsWith('22') || c === '37310' },
+            { 
+                name: '청주시', 
+                check: (c, n) => {
+                    const code = String(c);
+                    const name = String(n).trim();
+                    if (code.startsWith('3304') || code.startsWith('3331')) return true;
+                    if (['상당구', '흥덕구', '청원군'].some(target => name.includes(target))) return true;
+                    if (name === '청주시') return true;
+                    return false;
+                }
+            },
+            { name: '창원시', check: (c, n) => c.startsWith('3811') },
+            { name: '수원시', check: (c, n) => c.startsWith('3101') },
+            { name: '성남시', check: (c, n) => c.startsWith('3102') },
+            { name: '안양시', check: (c, n) => c.startsWith('3104') },
+            { name: '부천시', check: (c, n) => c.startsWith('3105') },
+            { name: '안산시', check: (c, n) => c.startsWith('3109') },
+            { name: '고양시', check: (c, n) => c.startsWith('3110') },
+            { name: '용인시', check: (c, n) => c.startsWith('3119') },
+            { name: '천안시', check: (c, n) => c.startsWith('3401') },
+            { name: '전주시', check: (c, n) => c.startsWith('3501') },
+            { name: '포항시', check: (c, n) => c.startsWith('3701') }
+        ];
+
+        let finalFeatures = [];
+        let mergedCodes = new Set(); 
+
+        mergeGroups.forEach(group => {
+            const groupGeoms = rawObjects.geometries.filter(d => 
+                group.check(String(d.properties.code), d.properties.name)
+            );
+            if (groupGeoms.length > 0) {
+                const mergedGeo = topojson.merge(topology, groupGeoms);
+                finalFeatures.push({
+                    type: "Feature",
+                    geometry: mergedGeo,
+                    properties: { name: group.name, code: "MERGED_" + group.name }
+                });
+                groupGeoms.forEach(d => mergedCodes.add(d.properties.code));
+            }
+        });
+
+        const restGeometries = rawObjects.geometries.filter(d => !mergedCodes.has(d.properties.code));
+        const restFeatures = restGeometries.map(d => {
+            const feature = topojson.feature(topology, d);
+            let name = feature.properties.name;
+            let code = String(feature.properties.code);
+
+            if (name === '연기군' || code === '34730' || name.includes('세종')) {
+                feature.properties.name = '세종특별자치시';
+            }
+            
+            if (name === '고성군') {
+                if (code.startsWith('32')) feature.properties.name = '강원동 고성군';
+                else if (code.startsWith('38')) feature.properties.name = '경남 고성군';
+            }
+            return feature;
+        });
+
+        finalFeatures = [...finalFeatures, ...restFeatures];
+
+        const projection = d3.geoMercator().fitSize([width, height], {
+            type: "FeatureCollection", features: finalFeatures
+        });
+        const path = d3.geoPath().projection(projection);
+
+        // ★ 섬 이동 로직 (모바일은 동북쪽, PC는 고정) ★
+        const isMobile = height > width || width < 800;
+
+        finalFeatures.forEach(f => {
+            f.offset = {x: 0, y: 0};
+            const name = f.properties.name;
+            
+            // 제주도: 모바일에서는 동북쪽으로 (우측 상향)
+            if (name === '제주시' || name === '서귀포시') {
+                if (isMobile) {
+                    // 모바일: 0.36(동) + -0.14(북) -> 거제도 아래 딱 붙임
+                    f.offset = { x: width * 0.36, y: -height * 0.14 }; 
+                } else {
+                    // PC: 기존 0.11, -0.17 고정
+                    f.offset = { x: width * 0.11, y: -height * 0.17 }; 
+                }
+            }
+            // 울릉도: PC는 울진 오른쪽으로
+            if (name === '울릉군' || name === '독도') {
+                if (isMobile) {
+                    f.offset = { x: -width * 0.15, y: height * 0.05 };
+                } else {
+                    f.offset = { x: -width * 0.025, y: height * 0.08 }; 
+                }
+            }
+        });
+
+        // 지도 그리기
+        g.selectAll("path.region")
+            .data(finalFeatures)
+            .enter().append("path")
+            .attr("d", path)
+            .attr("class", "region")
+            .attr("transform", d => `translate(${d.offset.x}, ${d.offset.y})`)
+            .on("click", handleClick)
+            .on("touchstart", handleClick);
+
+        // 광역 경계선
+        const getProvinceCode = (code, name) => {
+            const strCode = String(code);
+            if (!strCode) return '00';
+            if (name === '청주시') return '33';
+            if (name === '대구광역시' || strCode === '37310') return '22';
+            if (strCode === '34730' || name === '연기군' || name === '세종특별자치시') return 'SS'; 
+            if (strCode === '33310' || name === '청원군') return '33'; 
+            return strCode.substring(0, 2);
+        };
+
+        const mainlandObjects = {
+            type: "GeometryCollection",
+            geometries: rawObjects.geometries.filter(d => {
+                const code = String(d.properties.code);
+                if (code.startsWith('39')) return false; // 제주
+                if (code.startsWith('47940')) return false; // 울릉
+                return true;
+            })
+        };
+
+        g.append("path")
+            .datum(topojson.mesh(topology, mainlandObjects, function(a, b) {
+                const codeA = getProvinceCode(a.properties.code, a.properties.name);
+                const codeB = getProvinceCode(b.properties.code, b.properties.name);
+                return codeA !== codeB;
+            }))
+            .attr("d", path)
+            .attr("class", "province-boundary");
+
+        // ★ 섬 박스 그리기 (가로형 & 타이트) ★
+        const jejuFeature = finalFeatures.find(f => f.properties.name === '제주시');
+        if(jejuFeature) {
+             const b = path.bounds(jejuFeature);
+             const offsetX = jejuFeature.offset.x;
+             const offsetY = jejuFeature.offset.y;
+             
+             // 제주 가로형 박스 (위쪽 여백 -2px)
+             g.append("rect")
+                .attr("class", "inset-box")
+                .attr("x", b[0][0] + offsetX - 2) 
+                .attr("y", b[0][1] + offsetY - 2) 
+                .attr("width", (b[1][0] - b[0][0]) + 4) 
+                .attr("height", (b[1][1] - b[0][1]) * 2); 
+        }
+
+        const ulleungFeature = finalFeatures.find(f => f.properties.name === '울릉군');
+        if(ulleungFeature) {
+             const b = path.bounds(ulleungFeature);
+             const offsetX = ulleungFeature.offset.x;
+             const offsetY = ulleungFeature.offset.y;
+             g.append("rect")
+                .attr("class", "inset-box")
+                .attr("x", b[0][0] + offsetX - 15)
+                .attr("y", b[0][1] + offsetY - 15)
+                .attr("width", (b[1][0] - b[0][0]) + 50)
+                .attr("height", (b[1][1] - b[0][1]) + 30);
+        }
+
+        regions = finalFeatures.map(f => ({ name: f.properties.name, feature: f }));
+        startGame();
+    }
+
+    // 게임 로직
+    window.resetZoom = function() {
+        svg.transition().duration(750).call(zoom.transform, d3.zoomIdentity);
+    }
+
+    function startTimer() {
+        if(isGameRunning) return;
+        isGameRunning = true;
+        secondsElapsed = 0;
+        updateTimerDisplay();
+        timerInterval = setInterval(() => {
+            secondsElapsed++;
+            updateTimerDisplay();
+        }, 1000);
+    }
+    function stopTimer() {
+        isGameRunning = false;
+        clearInterval(timerInterval);
+    }
+    function updateTimerDisplay() {
+        const mins = Math.floor(secondsElapsed / 60).toString().padStart(2, '0');
+        const secs = (secondsElapsed % 60).toString().padStart(2, '0');
+        const timeString = `${mins}:${secs}`;
+        document.getElementById('timer').innerText = timeString;
+        return timeString;
+    }
+
+    function startGame() {
+        document.getElementById('remain-count').innerText = regions.length;
+        startTimer();
+        nextTurn();
+    }
+
+    function nextTurn() {
+        if (regions.length === 0) {
+            stopTimer();
+            document.getElementById('final-time').innerText = updateTimerDisplay();
+            document.getElementById('end-modal').style.display = 'flex';
+            return;
+        }
+        const idx = Math.floor(Math.random() * regions.length);
+        currentTarget = regions[idx];
+
+        const targetNameEl = document.getElementById('target-name');
+        const hintTextEl = document.getElementById('hint-text');
+        
+        targetNameEl.innerText = currentTarget.name;
+
+        const info = REGION_INFO[currentTarget.name];
+        if (info) {
+            hintTextEl.innerHTML = info.join(' &nbsp;·&nbsp; ');
+        } else {
+            hintTextEl.innerHTML = "대한민국의 아름다운 영토";
+        }
+    }
+
+    function handleClick(event, d) {
+        event.stopPropagation();
+        if (d3.select(this).classed('correct')) return;
+
+        if (d.properties.name === currentTarget.name) {
+            d3.select(this).classed('correct', true);
+            addLabel(d);
+            regions = regions.filter(r => r.name !== d.properties.name);
+            document.getElementById('remain-count').innerText = regions.length;
+            nextTurn();
+        } else {
+            const el = d3.select(this);
+            el.classed('wrong', true);
+            setTimeout(() => el.classed('wrong', false), 500);
+        }
+    }
+
+    function addLabel(feature) {
+        const projection = d3.geoMercator().fitSize([width, height], {
+            type: "FeatureCollection", features: d3.selectAll("path.region").data()
+        });
+        const path = d3.geoPath().projection(projection);
+        
+        const bounds = path.bounds(feature);
+        const dx = bounds[1][0] - bounds[0][0]; 
+        const dy = bounds[1][1] - bounds[0][1];
+        
+        const offsetX = feature.offset ? feature.offset.x : 0;
+        const offsetY = feature.offset ? feature.offset.y : 0;
+        
+        const x = ((bounds[0][0] + bounds[1][0]) / 2) + offsetX;
+        const y = ((bounds[0][1] + bounds[1][1]) / 2) + offsetY;
+
+        let fontSize = Math.min(dx, dy) / 2.2; 
+        fontSize = Math.max(5, Math.min(fontSize, 11));
+
+        if (['서울특별시','부산광역시','대구광역시','광주광역시','대전광역시','울산광역시','세종특별자치시'].includes(feature.properties.name)) {
+            fontSize = Math.min(fontSize * 1.5, 13);
+        }
+
+        g.append("text")
+            .attr("x", x).attr("y", y)
+            .attr("class", "region-label")
+            .style("font-size", fontSize + "px")
+            .text(feature.properties.name);
+    }
+</script>
+
+</body>
+</html>
